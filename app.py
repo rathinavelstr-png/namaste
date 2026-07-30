@@ -1,145 +1,119 @@
-import os
+import requests
 import pandas as pd
 import streamlit as st
 import plotly.express as px
-from sqlalchemy import create_engine, text
+from datetime import datetime
 
-st.set_page_config(page_title="Department Salary Dashboard", layout="wide")
-
-# ---------------------------------------------------------------------------
-# Database connection
-# ---------------------------------------------------------------------------
-DB_HOST = os.environ.get("DB_HOST", "localhost")
-DB_PORT = os.environ.get("DB_PORT", "5432")
-DB_NAME = os.environ.get("DB_NAME", "company_db")
-DB_USER = os.environ.get("DB_USER", "postgres")
-DB_PASSWORD = os.environ.get("DB_PASSWORD", "")
-
-DB_URL = f"postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
-
-
-@st.cache_resource
-def get_engine():
-    return create_engine(DB_URL)
-
+st.set_page_config(page_title="Coimbatore Weather Dashboard", page_icon="🌤️", layout="wide")
 
 # ---------------------------------------------------------------------------
-# Task 1: Department salary summary (SQL)
+# Location: Coimbatore, Tamil Nadu, India
 # ---------------------------------------------------------------------------
-SUMMARY_QUERY = """
-SELECT
-    d.department_name,
-    MAX(e.salary)              AS highest_salary,
-    MIN(e.salary)              AS lowest_salary,
-    ROUND(AVG(e.salary), 2)    AS average_salary,
-    COUNT(e.employee_id)       AS employee_count
-FROM employees e
-JOIN departments d
-    ON e.department_id = d.department_id
-GROUP BY d.department_name
-ORDER BY d.department_name;
-"""
+LATITUDE = 11.0168
+LONGITUDE = 76.9558
+LOCATION_NAME = "Coimbatore, Tamil Nadu"
 
-# Pulls raw employee rows so we can rank them in pandas (Task 2)
-EMPLOYEE_QUERY = """
-SELECT
-    d.department_name,
-    e.employee_id,
-    e.employee_name,
-    e.salary
-FROM employees e
-JOIN departments d
-    ON e.department_id = d.department_id;
-"""
+# Open-Meteo is free and requires no API key
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+
+WEATHER_CODES = {
+    0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
+    45: "Fog", 48: "Depositing rime fog",
+    51: "Light drizzle", 53: "Moderate drizzle", 55: "Dense drizzle",
+    61: "Slight rain", 63: "Moderate rain", 65: "Heavy rain",
+    80: "Slight rain showers", 81: "Moderate rain showers", 82: "Violent rain showers",
+    95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with heavy hail",
+}
 
 
-@st.cache_data(ttl=300)
-def load_summary() -> pd.DataFrame:
-    engine = get_engine()
-    with engine.connect() as conn:
-        return pd.read_sql(text(SUMMARY_QUERY), conn)
-
-
-@st.cache_data(ttl=300)
-def load_employees() -> pd.DataFrame:
-    engine = get_engine()
-    with engine.connect() as conn:
-        return pd.read_sql(text(EMPLOYEE_QUERY), conn)
-
-
-# ---------------------------------------------------------------------------
-# Task 2: Rank employees by salary within each department (pandas)
-# ---------------------------------------------------------------------------
-def rank_employees(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    df["salary_rank"] = (
-        df.groupby("department_name")["salary"]
-        .rank(method="dense", ascending=False)
-        .astype(int)
-    )
-    return df.sort_values(["department_name", "salary_rank"])
+@st.cache_data(ttl=600)
+def fetch_weather():
+    params = {
+        "latitude": LATITUDE,
+        "longitude": LONGITUDE,
+        "current": "temperature_2m,relative_humidity_2m,apparent_temperature,"
+                   "precipitation,weather_code,wind_speed_10m",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
+                 "precipitation_probability_max,wind_speed_10m_max",
+        "timezone": "Asia/Kolkata",
+        "forecast_days": 8,
+    }
+    response = requests.get(WEATHER_URL, params=params, timeout=10)
+    response.raise_for_status()
+    return response.json()
 
 
 # ---------------------------------------------------------------------------
 # UI
 # ---------------------------------------------------------------------------
-st.title("📊 Department Salary Dashboard")
+st.title(f"🌤️ Weather Dashboard — {LOCATION_NAME}")
+st.caption(f"Last updated: {datetime.now().strftime('%d %b %Y, %I:%M %p')}")
 
 try:
-    summary_df = load_summary()
-    employees_df = load_employees()
-    ranked_df = rank_employees(employees_df)
+    data = fetch_weather()
 except Exception as e:
-    st.error(f"Could not connect to the database: {e}")
-    st.info("Set DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD env vars and retry.")
+    st.error(f"Could not fetch weather data: {e}")
     st.stop()
 
-# --- Department summary section ---
-st.header("Department Summary")
-st.dataframe(summary_df, use_container_width=True)
+current = data["current"]
+daily = data["daily"]
 
-col1, col2 = st.columns(2)
-with col1:
-    fig_avg = px.bar(
-        summary_df,
-        x="department_name",
-        y="average_salary",
-        title="Average Salary by Department",
-        labels={"department_name": "Department", "average_salary": "Average Salary"},
-    )
-    st.plotly_chart(fig_avg, use_container_width=True)
+# --- Current conditions ---
+st.header("Current Conditions")
+condition = WEATHER_CODES.get(current["weather_code"], "Unknown")
 
-with col2:
-    fig_range = px.bar(
-        summary_df,
-        x="department_name",
-        y=["highest_salary", "lowest_salary"],
-        barmode="group",
-        title="Salary Range by Department",
-        labels={"department_name": "Department", "value": "Salary"},
-    )
-    st.plotly_chart(fig_range, use_container_width=True)
+col1, col2, col3, col4, col5 = st.columns(5)
+col1.metric("Temperature", f"{current['temperature_2m']:.1f} °C")
+col2.metric("Feels Like", f"{current['apparent_temperature']:.1f} °C")
+col3.metric("Humidity", f"{current['relative_humidity_2m']:.0f}%")
+col4.metric("Wind Speed", f"{current['wind_speed_10m']:.1f} km/h")
+col5.metric("Condition", condition)
 
-fig_count = px.bar(
-    summary_df,
-    x="department_name",
-    y="employee_count",
-    title="Employee Count by Department",
-    labels={"department_name": "Department", "employee_count": "Employees"},
-)
-st.plotly_chart(fig_count, use_container_width=True)
+if current["precipitation"] > 0:
+    st.info(f"🌧️ Currently raining: {current['precipitation']} mm")
 
-# --- Employee ranking section ---
-st.header("Employee Salary Ranking")
+# --- 8-day forecast table ---
+st.header("8-Day Forecast")
 
-departments = ["All"] + sorted(ranked_df["department_name"].unique().tolist())
-selected_dept = st.selectbox("Filter by department", departments)
-
-display_df = ranked_df if selected_dept == "All" else ranked_df[
-    ranked_df["department_name"] == selected_dept
-]
+forecast_df = pd.DataFrame({
+    "Date": pd.to_datetime(daily["time"]),
+    "Condition": [WEATHER_CODES.get(c, "Unknown") for c in daily["weather_code"]],
+    "High (°C)": daily["temperature_2m_max"],
+    "Low (°C)": daily["temperature_2m_min"],
+    "Rain Chance (%)": daily["precipitation_probability_max"],
+    "Max Wind (km/h)": daily["wind_speed_10m_max"],
+})
+forecast_df["Day"] = forecast_df["Date"].dt.strftime("%a, %d %b")
 
 st.dataframe(
-    display_df[["department_name", "employee_name", "salary", "salary_rank"]],
+    forecast_df[["Day", "Condition", "High (°C)", "Low (°C)", "Rain Chance (%)", "Max Wind (km/h)"]],
     use_container_width=True,
+    hide_index=True,
 )
+
+# --- Charts ---
+col1, col2 = st.columns(2)
+
+with col1:
+    fig_temp = px.line(
+        forecast_df,
+        x="Day",
+        y=["High (°C)", "Low (°C)"],
+        title="Temperature Trend",
+        markers=True,
+    )
+    fig_temp.update_layout(yaxis_title="Temperature (°C)", legend_title="")
+    st.plotly_chart(fig_temp, use_container_width=True)
+
+with col2:
+    fig_rain = px.bar(
+        forecast_df,
+        x="Day",
+        y="Rain Chance (%)",
+        title="Rain Probability",
+        color="Rain Chance (%)",
+        color_continuous_scale="Blues",
+    )
+    st.plotly_chart(fig_rain, use_container_width=True)
+
+st.caption("Data source: Open-Meteo (open-meteo.com) — free, no API key required.")
